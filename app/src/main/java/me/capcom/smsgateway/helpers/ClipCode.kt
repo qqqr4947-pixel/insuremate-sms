@@ -7,8 +7,8 @@ object ClipCode {
 
     fun from(text: String?): String? = LINK.find(text?.trim().orEmpty())?.groupValues?.get(1)?.uppercase()
 
-    /** 방금 복사한 것만 — 며칠 전 글자를 읽지 않는다(코드는 길어야 30분) */
-    fun fresh(copiedAt: Long, now: Long): Boolean = copiedAt > 0 && now - copiedAt in 0..FRESH_MS
+    /** 방금 복사한 것 · 마지막으로 연결을 시작한 때보다 나중 것만 */
+    fun fresh(copiedAt: Long, now: Long, linkedAt: Long = 0): Boolean = copiedAt > linkedAt && now - copiedAt in 0..FRESH_MS
 
     const val FRESH_MS = 40 * 60 * 1000L
 }

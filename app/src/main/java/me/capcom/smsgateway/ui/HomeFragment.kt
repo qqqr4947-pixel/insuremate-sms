@@ -547,7 +547,8 @@ class HomeFragment : Fragment() {
         if (MainActivity.peekPendingConnectCode() != null) return
         val cb = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         val at = cb.primaryClipDescription?.timestamp ?: return
-        if (at == clipSeenAt || !ClipCode.fresh(at, System.currentTimeMillis())) return
+        // 연결을 시작한 뒤로는 그 전에 복사한 것을 안 읽는다 — 다른 길(단추·QR)로 받은 새 코드를 옛 코드가 덮지 않게
+        if (at == clipSeenAt || !ClipCode.fresh(at, System.currentTimeMillis(), prefs().getLong(LINK_AT, 0L))) return
         clipSeenAt = at
         val code = ClipCode.from(cb.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()) ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) runCatching { cb.clearPrimaryClip() }   // 한 번 쓴 코드는 남기지 않는다
@@ -556,6 +557,7 @@ class HomeFragment : Fragment() {
         actionConnect()
     }
 
+    private fun prefs() = requireContext().getSharedPreferences(CALLER_PREFS, Context.MODE_PRIVATE)
     private var clipSeenAt = 0L
     private val focusListener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { if (it && isResumed) consumeClipboardCode() }
 
@@ -803,6 +805,7 @@ class HomeFragment : Fragment() {
 
     /** 「연결하기」 — 연결 코드를 저장하고 내 서버를 켠 뒤 등록을 시작한다 */
     private fun actionConnect() {
+        prefs().edit().putLong(LINK_AT, System.currentTimeMillis()).apply()
         val code = binding.editConnectCode.text?.toString()?.trim().orEmpty()
         if (code.isEmpty()) {
             binding.layoutConnectCode.error = getString(R.string.im_connect_code_required)
@@ -916,14 +919,22 @@ class HomeFragment : Fragment() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || gatewaySettings.registrationInfo == null) { sawUnlinked = true; return }
         if (sawUnlinked || setupStage != SETUP_NONE || noticeDialog?.isShowing == true) return
         if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
-        val p = requireContext().getSharedPreferences(CALLER_PREFS, Context.MODE_PRIVATE)
-        if (p.getBoolean(NOTIFY_ASKED, false)) return
-        p.edit().putBoolean(NOTIFY_ASKED, true).apply()
+        if (prefs().getBoolean(NOTIFY_ASKED, false)) return
         notifyRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private var sawUnlinked = false   // 이번에 앱을 연 동안 연결 전 화면을 봤나 — 봤으면 이번엔 묻지 않는다
-    private val notifyRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    // 다른 허락 창과 겹치면 안드로이드가 묻지도 않고 false 를 준다 → 허락했거나 정말 거절한 때만 «물었다»로 적는다
+    private val notifyRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            (granted || shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))) prefs().edit().putBoolean(NOTIFY_ASKED, true).apply()
+    }
+
+    /** 연결된 뒤 앱을 한 번 떠났으면 다음에 돌아올 때 알림을 물어도 된다(뒤로 가기로는 첫 화면이 안 닫힌다 · 안드 12+) */
+    override fun onStop() {
+        super.onStop()
+        if (gatewaySettings.registrationInfo != null) sawUnlinked = false
+    }
 
     private fun requestPermissionsAndStart() {
         val permissionsRequired =
@@ -1143,6 +1154,7 @@ class HomeFragment : Fragment() {
         private const val CALLER_TEST_OK = "testOk"
         private const val CALLER_OFFERED = "offered"
         private const val NOTIFY_ASKED = "notify_asked"
+        private const val LINK_AT = "link_started_at"
         // im16 · 한 번에 켜기 — 지금 어느 창을 기다리나
         private const val SETUP_NONE = 0
         private const val SETUP_PERMISSION = 1

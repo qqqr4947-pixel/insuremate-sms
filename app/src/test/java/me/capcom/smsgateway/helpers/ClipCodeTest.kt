@@ -28,4 +28,10 @@ class ClipCodeTest {
         assertFalse(ClipCode.fresh(0, now))
         assertFalse(ClipCode.fresh(now + 1, now))
     }
+
+    @Test
+    fun `연결을 시작하기 전에 복사한 것은 안 쓴다`() {
+        org.junit.Assert.assertFalse(ClipCode.fresh(1_000L, 9_000L, linkedAt = 5_000L))
+        org.junit.Assert.assertTrue(ClipCode.fresh(6_000L, 9_000L, linkedAt = 5_000L))
+    }
 }
