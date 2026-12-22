@@ -39,6 +39,7 @@ import me.capcom.smsgateway.data.entities.MessageWithRecipients
 import me.capcom.smsgateway.databinding.FragmentHomeBinding
 import me.capcom.smsgateway.databinding.ItemImRecentBinding
 import me.capcom.smsgateway.domain.ProcessingState
+import me.capcom.smsgateway.helpers.ClipCode
 import me.capcom.smsgateway.helpers.SettingsHelper
 import me.capcom.smsgateway.helpers.SubscriptionsHelper
 import me.capcom.smsgateway.modules.connection.ConnectionService
@@ -151,6 +152,7 @@ class HomeFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        view.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
 
         binding.textVersion.text = getString(R.string.im_version, BuildConfig.VERSION_NAME)
         binding.textConnectServer.text = shortServerName(gatewaySettings.serverUrl)
@@ -314,6 +316,7 @@ class HomeFragment : Fragment() {
         refreshCounters()
 
         consumeWebLinkCode()
+        askNotifyLater()
 
         if (retryOnResume && ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
             retryOnResume = false
@@ -534,6 +537,27 @@ class HomeFragment : Fragment() {
             Toast.makeText(requireContext(), getString(R.string.im_web_link_no_browser), Toast.LENGTH_LONG).show()
         }
     }
+
+    /** im17 · 설치 안내의 [앱 받기]가 복사해 둔 연결 주소로 저절로 연결한다 — «열기»를 눌러도 «완료» 뒤 돌아가도 같은 끝.
+     *  복사된 글자는 창에 초점이 있을 때만 읽힌다(안드 10+) → 초점 신호에서 부른다.
+     *  아직 연결 안 된 폰 · 방금 복사한 것 · 한 번만. 글자를 읽기 전에 복사 시각부터 본다(읽으면 폰이 «붙여넣음»을 띄운다). */
+    private fun consumeClipboardCode() {
+        if (_binding == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (gatewaySettings.registrationInfo != null || localServerSettings.enabled) return   // 앞 코드가 만료로 실패했어도 새로 복사한 것은 받는다
+        if (MainActivity.peekPendingConnectCode() != null) return
+        val cb = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val at = cb.primaryClipDescription?.timestamp ?: return
+        if (at == clipSeenAt || !ClipCode.fresh(at, System.currentTimeMillis())) return
+        clipSeenAt = at
+        val code = ClipCode.from(cb.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) runCatching { cb.clearPrimaryClip() }   // 한 번 쓴 코드는 남기지 않는다
+        binding.editConnectCode.setText(code)
+        setupStage = SETUP_PERMISSION
+        actionConnect()
+    }
+
+    private var clipSeenAt = 0L
+    private val focusListener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { if (it && isResumed) consumeClipboardCode() }
 
     /** 인터넷에서 넘겨받은 코드가 있으면 칸에 채우고 바로 연결 — QR 을 찍었을 때와 같은 길 */
     private fun consumeWebLinkCode() {
@@ -887,6 +911,20 @@ class HomeFragment : Fragment() {
         startActivity(intent)
     }
 
+    /** im17 · 알림 허락 — 문자를 보내는 데는 없어도 된다. 연결을 끝낸 그 자리가 아니라 다음에 앱을 열었을 때 한 번만 묻는다 */
+    private fun askNotifyLater() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || gatewaySettings.registrationInfo == null) { sawUnlinked = true; return }
+        if (sawUnlinked || setupStage != SETUP_NONE || noticeDialog?.isShowing == true) return
+        if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        val p = requireContext().getSharedPreferences(CALLER_PREFS, Context.MODE_PRIVATE)
+        if (p.getBoolean(NOTIFY_ASKED, false)) return
+        p.edit().putBoolean(NOTIFY_ASKED, true).apply()
+        notifyRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private var sawUnlinked = false   // 이번에 앱을 연 동안 연결 전 화면을 봤나 — 봤으면 이번엔 묻지 않는다
+    private val notifyRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     private fun requestPermissionsAndStart() {
         val permissionsRequired =
             // 11-12 · 문자 읽기·받기는 묻지 않는다(매니페스트에서 뺐다 · 구글 «앱 차단됨» 피하기)
@@ -894,9 +932,7 @@ class HomeFragment : Fragment() {
                 Manifest.permission.READ_PHONE_STATE,
                 Manifest.permission.SEND_SMS,
                 Manifest.permission.READ_PHONE_NUMBERS.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU },
-                // im16 · 안드 13+ 은 알림도 따로 묻는다 — 없으면 «새 판이 있어요» 알림이 조용히 버려진다(11-13 실측)
-                // (처음 [시작하기] 흐름에서만 — 실패 고치는 중간에 끼어들지 않게)
-                Manifest.permission.POST_NOTIFICATIONS.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && setupStage == SETUP_PERMISSION },
+                // im17 · 알림은 처음에 묻지 않는다(허용 4 → 3) — 연결된 뒤 다시 열었을 때 한 번(askNotifyLater)
             )
                 .filterNotNull()
                 .filter {
@@ -1095,6 +1131,7 @@ class HomeFragment : Fragment() {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timestamp))
 
     override fun onDestroyView() {
+        view?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(focusListener)
         super.onDestroyView()
         _binding = null
     }
@@ -1105,6 +1142,7 @@ class HomeFragment : Fragment() {
         private const val CALLER_PREFS = "im_caller_card"
         private const val CALLER_TEST_OK = "testOk"
         private const val CALLER_OFFERED = "offered"
+        private const val NOTIFY_ASKED = "notify_asked"
         // im16 · 한 번에 켜기 — 지금 어느 창을 기다리나
         private const val SETUP_NONE = 0
         private const val SETUP_PERMISSION = 1
