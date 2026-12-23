@@ -920,15 +920,13 @@ class HomeFragment : Fragment() {
         if (sawUnlinked || setupStage != SETUP_NONE || noticeDialog?.isShowing == true) return
         if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
         if (prefs().getBoolean(NOTIFY_ASKED, false)) return
+        // im18 · 묻기 «전에» 적는다 — 두 번 거절한 폰은 안드로이드가 창 없이 곧바로 거절을 돌려줘, 대답을 보고 적으면 onResume 마다 끝없이 다시 물었다
+        prefs().edit().putBoolean(NOTIFY_ASKED, true).apply()
         notifyRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private var sawUnlinked = false   // 이번에 앱을 연 동안 연결 전 화면을 봤나 — 봤으면 이번엔 묻지 않는다
-    // 다른 허락 창과 겹치면 안드로이드가 묻지도 않고 false 를 준다 → 허락했거나 정말 거절한 때만 «물었다»로 적는다
-    private val notifyRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            (granted || shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))) prefs().edit().putBoolean(NOTIFY_ASKED, true).apply()
-    }
+    private val notifyRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     /** 연결된 뒤 앱을 한 번 떠났으면 다음에 돌아올 때 알림을 물어도 된다(뒤로 가기로는 첫 화면이 안 닫힌다 · 안드 12+) */
     override fun onStop() {
